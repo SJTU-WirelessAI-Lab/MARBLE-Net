@@ -150,7 +150,24 @@ python train_MARBLE.py -h
 | `joint` | Train beamformer + CNN simultaneously |
 | `fixed` | Fix initial beam, train CNN only (ablation) |
 | `iteration` | **Recommended** — alternate beam and CNN training across cycles |
-| `sequential` | First maximize beam energy, then train CNN |
+| `sequential` | First maximize the sum of subcarrier powers in dB, then train the CNN |
+
+### Stage 1 beam initialization
+
+In `iteration` (first cycle) and `sequential` mode, MARBLE-Net and adaptive
+RaiNet use the objective in [Section III-C](https://arxiv.org/abs/2511.06971v3).
+For each sample, the beamformer computes `10 * log10(|y_m|² + 1e-10)` on
+each subcarrier. Training and validation both minimize
+`-mag_sq_db.sum(dim=1).mean()` for a batch of shape `[B, M]`.
+The negative sign turns power maximization into loss minimization.
+
+Earlier code summed linear powers before taking the logarithm. To keep
+those checkpoints separate, the two modes above now use `marble_sum_db/`
+or `rainet_sum_db/` under both `--output_dir` and `--figure_dir`.
+Old checkpoints are left in place. Run Stage 1 again to obtain weights
+with this objective. The `fixed` and `joint` modes skip this stage.
+
+Run the CPU loss checks with `python -m unittest discover -s tests`.
 
 ---
 

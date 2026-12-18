@@ -12,6 +12,15 @@ import torch
 import h5py
 
 
+def stage1_beam_loss(mag_sq_db: torch.Tensor) -> torch.Tensor:
+    """Negative batch mean of summed subcarrier powers in dB (Section III-C).
+
+    The beamformer already applies 10 * log10(|y|**2 + eps) per subcarrier.
+    Sum over frequency for each sample, then average over the batch.
+    """
+    return -mag_sq_db.sum(dim=1).mean()
+
+
 def count_parameters(model):
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     if num_params >= 1e6:

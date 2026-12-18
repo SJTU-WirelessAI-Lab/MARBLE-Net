@@ -17,6 +17,7 @@ import copy
 # =======================================================
 from wcnc_utils import (
     count_parameters,
+    stage1_beam_loss,
     load_system_params,
     ISACDatasetSionna,
     initial_rainbow_beam_ULA_YOLO,
@@ -303,12 +304,7 @@ def run_training_session(
             mag_sq_db, _, _ = model1(H, fm_list, pt_scaling_factor, noise_std_dev)
             
             if training_objective == 'energy':
-                # Objective: Maximize total energy
-                # mag_sq_db is in dB domain; convert to linear, sum, then take negative log as Loss
-                power_linear = 10 ** (mag_sq_db / 10.0)
-                total_energy = torch.sum(power_linear, dim=1)
-                # Loss = -10 * log10(Avg Energy) -> Minimize this = Maximize Energy
-                loss = -torch.mean(10 * torch.log10(total_energy + 1e-16))
+                loss = stage1_beam_loss(mag_sq_db)
                 
                 # Placeholder: localization errors are not computed in energy mode
                 dist_sq_err_sum = torch.tensor(0.0)
@@ -340,7 +336,7 @@ def run_training_session(
         avg_loss = running_loss / train_len
         
         if training_objective == 'energy':
-            print(f"Epoch[{epoch+1}/{epochs}] [{session_name} Train] Energy Loss: {avg_loss:.4f} (Lower is Better/Higher Energy)")
+            print(f"Epoch[{epoch+1}/{epochs}] [{session_name} Train] Negative sum of dB powers: {avg_loss:.4f}")
         else:
             avg_dist_rmse = np.sqrt(total_dist_sq_error_train / train_len)
             avg_phi_rmse = np.sqrt(total_phi_sq_error_train / train_len)
@@ -355,9 +351,7 @@ def run_training_session(
                 mag_sq_db, _, _ = model1(H, fm_list, pt_scaling_factor, noise_std_dev)
                 
                 if training_objective == 'energy':
-                    power_linear = 10 ** (mag_sq_db / 10.0)
-                    total_energy = torch.sum(power_linear, dim=1)
-                    loss = -torch.mean(10 * torch.log10(total_energy + 1e-16))
+                    loss = stage1_beam_loss(mag_sq_db)
                     dist_sq_err_sum, phi_sq_err_sum, r_sq_err_sum = torch.tensor(0.0), torch.tensor(0.0), torch.tensor(0.0)
                 else:
                     # [Norm]
@@ -373,7 +367,7 @@ def run_training_session(
         avg_val_loss = val_loss / val_len
         
         if training_objective == 'energy':
-            print(f"Epoch[{epoch+1}/{epochs}] [{session_name} Val]   Energy Loss: {avg_val_loss:.4f}")
+            print(f"Epoch[{epoch+1}/{epochs}] [{session_name} Val]   Negative sum of dB powers: {avg_val_loss:.4f}")
         else:
             avg_val_dist_rmse = np.sqrt(total_dist_sq_error_val / val_len)
             avg_val_phi_rmse = np.sqrt(total_phi_sq_error_val / val_len)
@@ -569,7 +563,10 @@ def main():
     parser.add_argument('--data_root', type=str, default=None, help='Root directory for dataset.')
     args = parser.parse_args()
     
-    # args.output_dir, args.figure_dir = './output', './figure'
+    # Keep automatic resume and plots separate from runs using log of total power.
+    if args.training_mode in ('iteration', 'sequential'):
+        args.output_dir = os.path.join(args.output_dir, 'rainet_sum_db')
+        args.figure_dir = os.path.join(args.figure_dir, 'rainet_sum_db')
     os.makedirs(args.output_dir, exist_ok=True)
     os.makedirs(os.path.join(args.figure_dir, 'range'), exist_ok=True)
     os.makedirs(os.path.join(args.figure_dir, 'angle'), exist_ok=True)
@@ -761,8 +758,7 @@ def main():
             
             # --- Stage 1: Train Beamformer (Model 1) ---
             if i == 0:
-                # === Special handling for first cycle: use a three-step energy-maximization strategy (based on log1214_total.txt) ===
-                print(f">>> [Cycle {cycle_num}] Stage 1 (Special): Energy-maximization warmup (TTD -> PS -> Joint)")
+                print(f">>> [Cycle {cycle_num}] Stage 1: maximize summed dB power (TTD -> PS -> Joint)")
                 
                 # 1.1 Train TTD Only (Energy)
                 session_p1_1 = f"ITER-C{cycle_num}-S1-1-TTD-ENERGY"
@@ -914,7 +910,7 @@ def main():
 
 
     elif args.training_mode == 'sequential':
-        # Stage 1: Train Beamformer only with objective to maximize total energy
+        # Stage 1: maximize the sum of per-subcarrier dB powers.
         session_p1 = "SEQ-P1-MAX_ENERGY"
         optimizer_p1 = optim.Adam([
             {'params': [model1.PS], 'lr': args.lr_ps},
